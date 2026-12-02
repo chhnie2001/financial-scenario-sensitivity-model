@@ -6,7 +6,7 @@
 ### Gross Profit Sensitivity Heatmap
 ![Heatmap](outputs/gross_profit_heatmap.png)
 
-### Break-even Analysis
+### Operating Break-even Analysis
 ![Break-even](outputs/break_even_analysis.png)
 
 # Financial Scenario & Sensitivity Modeling
@@ -62,9 +62,7 @@ Sensitivity tables help identify the most influential drivers of profitability.
 
 ### Break-even Analysis
 
-Break-even levels are estimated to understand the revenue threshold required for sustainable profitability.
-
-This helps illustrate downside risk and margin sensitivity.
+Operating break-even is the revenue required for gross profit to cover operating expenses. It is not net-income break-even and excludes financing costs, taxes, and other non-operating effects.
 
 ---
 
@@ -110,44 +108,22 @@ requirements.txt
 
 # Data Source
 
-Historical financial data for **Applied Optoelectronics, Inc. (AAOI)** is maintained through a hybrid workflow:
+The checked-in AAOI snapshot covers FY2013–FY2025 and uses [SEC EDGAR Company Facts](https://data.sec.gov/api/xbrl/companyfacts/CIK0001158114.json) as of February 26, 2026, the filing date of the [FY2025 10-K](https://www.sec.gov/Archives/edgar/data/1158114/000143774926005875/aaoi20251231_10k.htm). USD amounts are in millions; gross margin is a percentage. As audit anchors, the [FY2020 10-K](https://www.sec.gov/Archives/edgar/data/1158114/000143774921004108/aaoi20201231_10k.htm) reports $234.623M annual revenue and the FY2025 10-K reports $191.515M operating expenses.
 
-• Selected financial fields are refreshed using the **SEC EDGAR Company Facts API**  
-• A curated annual dataset is preserved locally to ensure continuity and model stability
-
-This approach allows the project to demonstrate automated financial data ingestion while maintaining consistent historical inputs for modeling.
+The refresh requires full-calendar-year USD observations in 10-K/10-K/A filings and keys each row by the observation's dates, not filing fiscal year. It selects the latest qualifying filing through the cutoff (preferring the current revenue tag on ties), prints source accessions and refuses to replace the snapshot if any requested metric is missing or the selection is ambiguous.
 
 ---
 
 # Modeling Logic
 
-The financial model follows a simplified analytical framework.
+The FY2026 scenarios are an illustration anchored to the FY2025 10-K, not a current forecast.
 
-### Revenue Projection
+- Projected revenue = FY2025 revenue × (1 + scenario revenue growth).
+- Gross profit = projected revenue × scenario gross margin; cost of goods sold = revenue − gross profit.
+- Operating break-even revenue = FY2025 reported operating expenses ÷ scenario gross margin. This assumes operating expenses remain fixed at their FY2025 level.
+- Break-even gap = projected revenue − operating break-even revenue.
 
-
-Revenue = Previous Revenue × (1 + Growth Rate)
-
-
-### Cost Estimation
-
-
-Cost = Fixed Cost + Variable Cost Rate × Revenue
-
-
-### Profit Calculation
-
-
-Profit = Revenue − Cost
-
-
-### Margin Calculation
-
-
-Margin = Profit / Revenue
-
-
-Sensitivity analysis is then performed by varying model assumptions across multiple scenarios.
+Under 20% revenue growth and 34% gross margin, the upside case projects $546.858M in sales, about $16.421M below the $563.279M operating break-even threshold.
 
 ---
 
@@ -177,11 +153,15 @@ Revenue level required to achieve positive operating profit.
 pip install -r requirements.txt
 
 
-### Refresh financial data
+### Refresh financial data (optional)
 
+The included snapshot works offline. To reproduce it from EDGAR, supply your own application and contact email in the SEC request header:
 
-python data/fetch_aaoi_financials.py
+```sh
+python data/fetch_aaoi_financials.py --user-agent "AAOI financial scenario model you@example.com"
+```
 
+The default cutoff is February 26, 2026. Use `--companyfacts-json` with a saved response for an offline refresh. To explore a new vintage without overwriting the published one, use `--as-of`, `--through-year`, and a separate `--output` path.
 
 ### Run the model
 
@@ -191,7 +171,7 @@ Open the notebook:
 notebooks/scenario_model.ipynb
 
 
-Then run all cells to generate analysis outputs.
+Then run all cells to generate analysis outputs. Run offline regression tests from the repository root with `python -m unittest discover -s tests -v`.
 
 ---
 
