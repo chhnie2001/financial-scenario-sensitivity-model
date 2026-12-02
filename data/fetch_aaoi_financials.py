@@ -1,187 +1,134 @@
-import requests
-import pandas as pd
-import numpy as np
+"""Refresh AAOI's full-calendar-year financial snapshot from SEC Company Facts."""
+import argparse
+import csv
+import json
+import os
+import re
+import tempfile
+from datetime import date
+from decimal import Decimal
 from pathlib import Path
+from urllib.request import Request, urlopen
 
-CIK = "0001158114"
-
-HEADERS = {
-    "User-Agent": "financial-scenario-sensitivity-model chhnie2001@gmail.com",
-    "Accept-Encoding": "gzip, deflate",
-    "Host": "data.sec.gov",
+URL = "https://data.sec.gov/api/xbrl/companyfacts/CIK0001158114.json"
+DEFAULT_OUTPUT = Path(__file__).resolve().with_name("aaoi_financials.csv")
+FIRST_YEAR = 2013
+SNAPSHOT_YEAR = 2025
+SNAPSHOT_AS_OF = date(2026, 2, 26)
+REVENUE_TAGS = ("RevenueFromContractWithCustomerExcludingAssessedTax", "SalesRevenueNet")
+METRICS = {
+    "revenue": REVENUE_TAGS,
+    "gross_profit": ("GrossProfit",),
+    "net_income": ("NetIncomeLoss",),
+    "operating_expenses": ("OperatingExpenses",),
 }
-
-URL = f"https://data.sec.gov/api/xbrl/companyfacts/CIK{CIK}.json"
-
-
-def get_companyfacts():
-    response = requests.get(URL, headers=HEADERS, timeout=30)
-    response.raise_for_status()
-    return response.json()
+COLUMNS = ("year", "revenue", "gross_profit", "gross_margin", "net_income", "operating_expenses")
 
 
-def extract_annual_usd_facts(companyfacts, taxonomy_tag):
-    try:
-        facts = companyfacts["facts"]["us-gaap"][taxonomy_tag]["units"]["USD"]
-    except KeyError:
-        return pd.DataFrame(columns=["year", taxonomy_tag])
+def get_companyfacts(user_agent):
+    with urlopen(Request(URL, headers={"User-Agent": user_agent}), timeout=30) as response:
+        return json.load(response)
 
+
+def select_annual_fact(taxonomy, tags, year, as_of):
+    """Latest eligible filing; prefer the earlier tag in tags on the same date."""
+    candidates = []
+    for priority, tag in enumerate(tags):
+        for fact in taxonomy.get(tag, {}).get("units", {}).get("USD", []):
+            if (
+                fact.get("form") not in {"10-K", "10-K/A"}
+                or fact.get("start") != f"{year}-01-01"
+                or fact.get("end") != f"{year}-12-31"
+            ):
+                continue
+            filed = date.fromisoformat(fact["filed"])
+            if filed > as_of:
+                continue
+            accession = fact.get("accn")
+            value = fact.get("val")
+            if (
+                filed <= date(year, 12, 31)
+                or not isinstance(accession, str)
+                or not re.fullmatch(r"\d{10}-\d{2}-\d{6}", accession)
+                or type(value) is not int
+            ):
+                raise ValueError(f"Invalid SEC fact for {tag}, FY{year}: {fact!r}")
+            candidates.append((filed, -priority, value, tag, accession))
+    if not candidates:
+        raise ValueError(f"No audited annual USD data for {tags}, FY{year} as of {as_of}")
+    rank = max((filed, priority) for filed, priority, *_ in candidates)
+    latest = [row for row in candidates if row[:2] == rank]
+    if len({row[2] for row in latest}) != 1:
+        raise ValueError(f"Conflicting annual USD values for {tags}, FY{year} in filings on {rank[0]}")
+    return max(latest, key=lambda row: row[4])
+
+
+def build_snapshot(companyfacts, through_year, as_of):
+    if companyfacts.get("cik") != 1158114:
+        raise ValueError("Expected AAOI Company Facts (CIK 1158114)")
+    if through_year < FIRST_YEAR or through_year >= as_of.year:
+        raise ValueError("Expected a completed fiscal year between 2013 and the as-of year")
+    taxonomy = companyfacts["facts"]["us-gaap"]
     rows = []
-    for item in facts:
-        fy = item.get("fy")
-        form = item.get("form")
-        val = item.get("val")
-
-        if fy is not None and form in ("10-K", "10-K/A") and pd.notna(val):
-            rows.append(
-                {
-                    "year": int(fy),
-                    taxonomy_tag: float(val),
-                    "filed": item.get("filed"),
-                }
-            )
-
-    if not rows:
-        return pd.DataFrame(columns=["year", taxonomy_tag])
-
-    df = pd.DataFrame(rows)
-    df = df.sort_values(["year", "filed"]).drop_duplicates(subset=["year"], keep="last")
-    return df[["year", taxonomy_tag]]
+    provenance = []
+    for year in range(FIRST_YEAR, through_year + 1):
+        annual = {}
+        for metric, tags in METRICS.items():
+            filed, _, value, tag, accession = select_annual_fact(taxonomy, tags, year, as_of)
+            annual[metric] = value
+            provenance.append((year, metric, tag, filed, accession))
+        if annual["revenue"] <= 0 or annual["operating_expenses"] < 0:
+            raise ValueError(f"Invalid revenue or operating expenses in FY{year}")
+        row = {metric: f"{Decimal(value) / 1_000_000:.3f}" for metric, value in annual.items()}
+        row.update(year=year, gross_margin=f"{Decimal(100 * annual['gross_profit']) / annual['revenue']:.6f}")
+        rows.append(row)
+    return rows, provenance
 
 
-def get_revenue_from_multiple_tags(companyfacts):
-    candidate_tags = [
-        "SalesRevenueNet",
-        "RevenueFromContractWithCustomerExcludingAssessedTax",
-        "Revenues",
-        "RevenueFromContractWithCustomerIncludingAssessedTax",
-    ]
-
-    frames = []
-    for tag in candidate_tags:
-        df = extract_annual_usd_facts(companyfacts, tag)
-        if not df.empty:
-            frames.append(df)
-            print(f"Found revenue data for tag: {tag}")
-
-    if not frames:
-        return pd.DataFrame(columns=["year", "revenue"])
-
-    merged = frames[0]
-    for df in frames[1:]:
-        merged = merged.merge(df, on="year", how="outer")
-
-    revenue_cols = [c for c in merged.columns if c != "year"]
-    merged["revenue"] = merged[revenue_cols].bfill(axis=1).iloc[:, 0]
-
-    return merged[["year", "revenue"]]
-
-
-def build_sec_financials(companyfacts):
-    revenue_df = get_revenue_from_multiple_tags(companyfacts)
-
-    gross_profit_df = extract_annual_usd_facts(companyfacts, "GrossProfit")
-    gross_profit_df = gross_profit_df.rename(columns={"GrossProfit": "gross_profit"})
-
-    net_income_df = extract_annual_usd_facts(companyfacts, "NetIncomeLoss")
-    net_income_df = net_income_df.rename(columns={"NetIncomeLoss": "net_income"})
-
-    df = revenue_df.merge(gross_profit_df, on="year", how="outer")
-    df = df.merge(net_income_df, on="year", how="outer")
-
-    for col in ["revenue", "gross_profit", "net_income"]:
-        if col in df.columns:
-            df[col] = df[col] / 1_000_000
-
-    return df
-
-
-def load_existing_csv(output_path):
-    if output_path.exists():
-        return pd.read_csv(output_path)
-    return pd.DataFrame(columns=["year", "revenue", "gross_profit", "gross_margin", "net_income"])
-
-
-def safe_merge(existing_df, sec_df):
-    """
-    Safe rules:
-    1. Existing revenue is preserved unless SEC has a real non-null value.
-    2. Existing gross_profit / net_income are preserved unless SEC has a real non-null value.
-    3. No field is replaced by NaN from SEC.
-    """
-    df = pd.merge(existing_df, sec_df, on="year", how="outer", suffixes=("_old", "_sec"))
-
-    final = pd.DataFrame()
-    final["year"] = df["year"]
-
-    for col in ["revenue", "gross_profit", "net_income"]:
-        old_col = f"{col}_old"
-        sec_col = f"{col}_sec"
-
-        old_series = df[old_col] if old_col in df.columns else pd.Series(np.nan, index=df.index)
-        sec_series = df[sec_col] if sec_col in df.columns else pd.Series(np.nan, index=df.index)
-
-        # only use SEC where SEC is non-null; otherwise keep existing
-        final[col] = old_series.where(sec_series.isna(), sec_series)
-
-    final = final.sort_values("year").reset_index(drop=True)
-
-    final["gross_margin"] = np.where(
-        final["revenue"].notna() & (final["revenue"] != 0),
-        (final["gross_profit"] / final["revenue"]) * 100,
-        np.nan,
-    )
-
-    final = final[["year", "revenue", "gross_profit", "gross_margin", "net_income"]]
-
-    final = final.round(
-        {
-            "revenue": 1,
-            "gross_profit": 1,
-            "gross_margin": 1,
-            "net_income": 1,
-        }
-    )
-
-    return final
-
-
-def validate_no_destructive_overwrite(existing_df, final_df):
-    """
-    Prevent writing if final_df introduces MORE missing values
-    in key columns than existing_df.
-    """
-    key_cols = ["revenue", "gross_profit", "net_income"]
-
-    for col in key_cols:
-        old_missing = existing_df[col].isna().sum() if col in existing_df.columns else 0
-        new_missing = final_df[col].isna().sum() if col in final_df.columns else 0
-
-        if new_missing > old_missing:
-            raise ValueError(
-                f"Refusing to overwrite file: column '{col}' would gain more missing values "
-                f"({old_missing} -> {new_missing})."
-            )
+def refresh_snapshot(companyfacts, output, through_year, as_of):
+    """Validate every requested year before atomically replacing the snapshot."""
+    rows, provenance = build_snapshot(companyfacts, through_year, as_of)
+    if output.exists():
+        with output.open(encoding="utf-8", newline="") as existing:
+            existing_years = {int(row["year"]) for row in csv.DictReader(existing)}
+        if not existing_years.issubset({row["year"] for row in rows}):
+            raise ValueError("Refusing to drop an existing fiscal year; use a separate output path")
+    temp_path = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w", encoding="utf-8", newline="", dir=output.parent,
+            prefix=f".{output.name}.", delete=False,
+        ) as handle:
+            temp_path = Path(handle.name)
+            writer = csv.DictWriter(handle, COLUMNS, lineterminator="\n")
+            writer.writeheader()
+            writer.writerows(rows)
+        os.replace(temp_path, output)
+    finally:
+        if temp_path is not None:
+            temp_path.unlink(missing_ok=True)
+    return provenance
 
 
 def main():
-    output_path = Path(__file__).resolve().parent / "aaoi_financials.csv"
-
-    existing_df = load_existing_csv(output_path)
-    companyfacts = get_companyfacts()
-    sec_df = build_sec_financials(companyfacts)
-
-    final_df = safe_merge(existing_df, sec_df)
-
-    # extra protection
-    if not existing_df.empty:
-        validate_no_destructive_overwrite(existing_df, final_df)
-
-    final_df.to_csv(output_path, index=False)
-
-    print("\nSaved file to:", output_path)
-    print("\nPreview of final financials:")
-    print(final_df.tail(15))
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--output", type=Path, default=DEFAULT_OUTPUT)
+    parser.add_argument("--through-year", type=int, default=SNAPSHOT_YEAR)
+    parser.add_argument("--as-of", type=date.fromisoformat, default=SNAPSHOT_AS_OF)
+    parser.add_argument("--companyfacts-json", type=Path, help="Use a saved Company Facts response")
+    parser.add_argument("--user-agent", default=os.getenv("SEC_USER_AGENT"), help="App and contact email for SEC API")
+    args = parser.parse_args()
+    if args.companyfacts_json is not None:
+        with args.companyfacts_json.open(encoding="utf-8") as handle:
+            companyfacts = json.load(handle)
+    else:
+        if not args.user_agent:
+            parser.error("Specify --user-agent or set SEC_USER_AGENT for live SEC requests")
+        companyfacts = get_companyfacts(args.user_agent)
+    provenance = refresh_snapshot(companyfacts, args.output, args.through_year, args.as_of)
+    for year, metric, tag, filed, accession in provenance:
+        print(f"FY{year} {metric}: {tag}, filed {filed}, SEC accession {accession}")
+    print(f"Saved {args.output}")
 
 
 if __name__ == "__main__":
