@@ -171,7 +171,9 @@ Open the notebook:
 notebooks/scenario_model.ipynb
 
 
-Then run all cells to generate analysis outputs. Run offline regression tests from the repository root with `python -m unittest discover -s tests -v`.
+Restart the kernel and run all cells to generate analysis outputs. The notebook first checks that the snapshot contains one row per fiscal year, includes FY2025, and has finite numeric financial inputs, positive revenue, and nonnegative operating expenses. If validation fails, correct the input before rerunning; existing output files are not refreshed. This checks input consistency, not the authenticity of manually edited values.
+
+Run offline regression tests from the repository root with `python -m unittest discover -s tests -v`.
 
 ---
 
