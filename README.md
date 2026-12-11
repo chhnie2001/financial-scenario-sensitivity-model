@@ -173,6 +173,8 @@ notebooks/scenario_model.ipynb
 
 Restart the kernel and run all cells to generate analysis outputs. The notebook first checks that the snapshot contains one row per fiscal year, includes FY2025, and has finite numeric financial inputs, positive revenue, and nonnegative operating expenses. If validation fails, correct the input before rerunning; existing output files are not refreshed. This checks input consistency, not the authenticity of manually edited values.
 
+Edit the scenario assumptions as decimals (for example, `0.34` for a 34% margin). The model rejects nonfinite inputs/results, growth below −100%, and margins above 100% before writing the reports. A zero or negative margin is allowed but has no reported operating break-even threshold or gap. The one-dimensional growth sweep uses the Base scenario’s margin; the heatmap keeps its own independent margin grid.
+
 Run offline regression tests from the repository root with `python -m unittest discover -s tests -v`.
 
 ---
