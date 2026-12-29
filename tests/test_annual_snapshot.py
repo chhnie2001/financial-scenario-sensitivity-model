@@ -68,3 +68,39 @@ class AnnualSnapshotTests(unittest.TestCase):
     def test_missing_historical_gross_profit(self):
         with self.assertRaisesRegex(ValueError, "gross_profit.*finite"):
             self.load(HEADER + BASELINE + "2024,90,,-1,20\n")
+
+
+    def test_duplicate_revenue_cannot_select_wrong_baseline(self):
+        with self.assertRaisesRegex(ValueError, "duplicate columns: revenue"):
+            self.load(
+                HEADER.replace("revenue,", "revenue,revenue,")
+                + BASELINE.replace("455.715,", "600.000,455.715,")
+            )
+
+    def test_duplicate_year(self):
+        with self.assertRaisesRegex(ValueError, "duplicate columns: year"):
+            self.load(HEADER.replace("year,", "year,year,") + BASELINE.replace("2025,", "2025,2024,"))
+
+    def test_duplicate_quoted_optional_column(self):
+        with self.assertRaisesRegex(ValueError, "duplicate columns: source, note"):
+            self.load(
+                HEADER.rstrip() + ',"source, note","source, note"\n'
+                + BASELINE.rstrip() + ",a,b\n"
+            )
+
+    def test_distinct_suffix_is_not_duplicate(self):
+        frame, baseline = self.load(
+            HEADER.rstrip() + ",revenue.1\n" + BASELINE.rstrip() + ",600\n"
+        )
+        self.assertEqual(baseline["revenue"], 455.715)
+        self.assertEqual(baseline["revenue.1"], 600)
+
+    def test_bom_quoted_header_and_blank_lines(self):
+        _, baseline = self.load(
+            '\ufeff\n\n' + HEADER.replace("revenue,", '"revenue",') + BASELINE
+        )
+        self.assertEqual(baseline["revenue"], 455.715)
+
+    def test_duplicate_header_without_rows(self):
+        with self.assertRaisesRegex(ValueError, "duplicate columns: revenue"):
+            self.load(HEADER.replace("revenue,", "revenue,revenue,"))

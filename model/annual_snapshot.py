@@ -12,6 +12,18 @@ def load_annual_snapshot(path, baseline_year):
 
     Amounts are in USD millions. Gross profit and net income may be negative.
     """
+    # Read the first record as data so pandas cannot silently disambiguate
+    # duplicate names (e.g., revenue -> revenue.1). Use the same CSV parser
+    # and blank-line handling as the full read, preserving quoted names/BOM.
+    header = pd.read_csv(
+        path, header=None, nrows=1, dtype=str, keep_default_na=False
+    ).iloc[0]
+    duplicates = header[header.ne("") & header.duplicated()].unique()
+    if len(duplicates):
+        raise ValueError(
+            f"Annual snapshot duplicate columns: {', '.join(duplicates)}"
+        )
+
     frame = pd.read_csv(path)
     missing = [column for column in REQUIRED_COLUMNS if column not in frame.columns]
     if missing:

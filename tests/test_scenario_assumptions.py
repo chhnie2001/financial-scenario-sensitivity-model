@@ -108,6 +108,22 @@ class NotebookAssumptionTests(unittest.TestCase):
                 for name in REPORTS:
                     self.assertEqual((self.outputs / name).read_bytes(), b"existing report")
 
+    def test_duplicate_revenue_snapshot_preserves_all_reports(self):
+        path = self.root / "data/aaoi_financials.csv"
+        with path.open(newline="") as handle:
+            rows = list(csv.reader(handle))
+        rows[0].insert(1, "revenue")
+        for row in rows[1:]:
+            row.insert(1, "600.000" if row[0] == "2025" else row[1])
+        with path.open("w", newline="") as handle:
+            csv.writer(handle).writerows(rows)
+        for name in REPORTS:
+            (self.outputs / name).write_bytes(b"existing report")
+        with self.assertRaisesRegex(ValueError, "duplicate columns: revenue"):
+            self.run_notebook({})
+        for name in REPORTS:
+            self.assertEqual((self.outputs / name).read_bytes(), b"existing report")
+
     def test_growth_sweep_uses_base_margin_without_changing_heatmap_range(self):
         env = self.run_notebook({'"margin": 0.30': '"margin": 0.32'})
         row = next(row for row in self.rows("growth_sensitivity.csv") if row["growth_rate"] == "0.100000")
