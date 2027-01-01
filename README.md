@@ -171,7 +171,9 @@ Open the notebook:
 notebooks/scenario_model.ipynb
 
 
-Restart the kernel and run all cells to generate analysis outputs. The notebook first rejects duplicate named CSV headers (before pandas can rename them) and checks that the snapshot contains one row per fiscal year, includes FY2025, and has finite numeric financial inputs, positive revenue, and nonnegative operating expenses. If validation fails, correct the input before rerunning; existing output files are not refreshed. This checks input consistency, not the authenticity of manually edited values.
+Restart the kernel and run all cells to generate analysis outputs. Use a local UTF-8 CSV file (BOM optional). The notebook rejects duplicate named headers and NUL characters, and checks that every nonblank record has exactly as many fields as the header. An extra field can otherwise shift the year into an implicit index and put the wrong amounts in the baseline. Quote notes containing commas or line breaks. For a blank final optional field, keep the trailing comma; if a record has the wrong width, the error gives its ending line number and the expected and actual field counts.
+
+The model checks that the snapshot contains one row per fiscal year, includes FY2025, and has finite numeric financial inputs, positive revenue, and nonnegative operating expenses. If validation fails, correct the input before rerunning; existing output files are not refreshed. This checks input consistency, not the authenticity of manually edited values.
 
 Edit the scenario assumptions as decimals (for example, `0.34` for a 34% margin). The model rejects nonfinite inputs/results, growth below −100%, and margins above 100% before writing the reports. A zero or negative margin is allowed but has no reported operating break-even threshold or gap. The one-dimensional growth sweep uses the Base scenario’s margin; the heatmap keeps its own independent margin grid.
 

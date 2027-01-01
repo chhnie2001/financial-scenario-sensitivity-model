@@ -1,5 +1,9 @@
 """Validate the annual financial snapshot consumed by the scenario notebook."""
 
+import csv
+from io import StringIO
+from pathlib import Path
+
 import numpy as np
 import pandas as pd
 
@@ -7,24 +11,40 @@ AMOUNTS = ("revenue", "gross_profit", "net_income", "operating_expenses")
 REQUIRED_COLUMNS = ("year", *AMOUNTS)
 
 
+def _validate_csv_shape(snapshot):
+    """Reject ambiguous records before pandas can infer an index or pad rows."""
+    reader = csv.reader(snapshot, strict=True)
+    records = (row for row in reader if row and not (len(row) == 1 and row[0].isspace()))
+    try:
+        header = pd.Index(next(records, []))
+        duplicates = header[(header != "") & header.duplicated()].unique()
+        if len(duplicates):
+            raise ValueError(f"Annual snapshot duplicate columns: {', '.join(duplicates)}")
+
+        width = len(header)
+        for row in records:
+            if len(row) != width:
+                raise ValueError(
+                    f"Annual snapshot record ending on line {reader.line_num}: "
+                    f"expected {width} fields, got {len(row)}"
+                )
+    except csv.Error as exc:
+        raise ValueError(f"Invalid annual CSV on line {reader.line_num}: {exc}") from exc
+
+
 def load_annual_snapshot(path, baseline_year):
     """Return sorted annual data and one validated baseline row.
 
     Amounts are in USD millions. Gross profit and net income may be negative.
     """
-    # Read the first record as data so pandas cannot silently disambiguate
-    # duplicate names (e.g., revenue -> revenue.1). Use the same CSV parser
-    # and blank-line handling as the full read, preserving quoted names/BOM.
-    header = pd.read_csv(
-        path, header=None, nrows=1, dtype=str, keep_default_na=False
-    ).iloc[0]
-    duplicates = header[header.ne("") & header.duplicated()].unique()
-    if len(duplicates):
-        raise ValueError(
-            f"Annual snapshot duplicate columns: {', '.join(duplicates)}"
-        )
-
-    frame = pd.read_csv(path)
+    # Validate and parse the same small snapshot, even if a refresh replaces it.
+    text = Path(path).read_bytes().decode("utf-8-sig")
+    if "\x00" in text:  # The pandas C parser can silently truncate fields at NUL.
+        raise ValueError("Annual snapshot contains a NUL character")
+    snapshot = StringIO(text, newline="")
+    _validate_csv_shape(snapshot)
+    snapshot.seek(0)
+    frame = pd.read_csv(snapshot)
     missing = [column for column in REQUIRED_COLUMNS if column not in frame.columns]
     if missing:
         raise ValueError(f"Annual snapshot missing columns: {', '.join(missing)}")

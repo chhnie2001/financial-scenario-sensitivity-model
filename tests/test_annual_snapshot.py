@@ -69,6 +69,49 @@ class AnnualSnapshotTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "gross_profit.*finite"):
             self.load(HEADER + BASELINE + "2024,90,,-1,20\n")
 
+    def test_extra_fields_cannot_shift_baseline_into_implicit_index(self):
+        # Both the first and second fields look like valid fiscal years.
+        with self.assertRaisesRegex(ValueError, "expected 5 fields, got 6"):
+            self.load(HEADER + "2024,2024,400,80,190,240\n2025,2025,450,100,200,250\n")
+
+    def test_short_row_cannot_omit_optional_column(self):
+        header = HEADER.rstrip() + ",note\n"
+        complete = "2024,90,20,1,25,ok\n"
+        for rows in (BASELINE + complete, complete + BASELINE):
+            with self.subTest(rows=rows):
+                with self.assertRaisesRegex(ValueError, "expected 6 fields, got 5"):
+                    self.load(header + rows)
+
+    def test_late_extra_field_after_multiline_note(self):
+        with self.assertRaisesRegex(ValueError, "line 4.*expected 6 fields, got 7"):
+            self.load(
+                HEADER.rstrip() + ",note\n"
+                + '2024,90,20,1,25,"first\nsecond"\n'
+                + BASELINE.rstrip() + ",ok,extra\n"
+            )
+
+    def test_quoted_multiline_and_explicit_empty_optional_fields(self):
+        frame, baseline = self.load(
+            '\ufeff\n' + HEADER.rstrip() + ',"source, note"\n'
+            + '2024,90,20,1,25,"first, ""quoted""\nsecond"\n\n'
+            + BASELINE.rstrip() + ",\n"
+        )
+        self.assertEqual(frame["source, note"].iloc[0], 'first, "quoted"\nsecond')
+        self.assertTrue(baseline.isna()["source, note"])
+        self.assertEqual(baseline["revenue"], 455.715)
+
+    def test_nul_cannot_hide_duplicate_header_or_truncate_amount(self):
+        with self.assertRaisesRegex(ValueError, "NUL"):
+            self.load(
+                HEADER.replace("revenue,", "revenue\x00note,revenue,")
+                + BASELINE.replace("455.715,", "600,455.715,")
+            )
+        with self.assertRaisesRegex(ValueError, "NUL"):
+            self.load(HEADER + BASELINE.replace("455.715", "455\x00.715"))
+
+    def test_unclosed_quote_reports_physical_line(self):
+        with self.assertRaisesRegex(ValueError, "Invalid annual CSV on line 3"):
+            self.load(HEADER.rstrip() + ',note\n' + BASELINE.rstrip() + ',"first\nsecond')
 
     def test_duplicate_revenue_cannot_select_wrong_baseline(self):
         with self.assertRaisesRegex(ValueError, "duplicate columns: revenue"):
