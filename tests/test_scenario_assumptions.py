@@ -124,6 +124,20 @@ class NotebookAssumptionTests(unittest.TestCase):
         for name in REPORTS:
             self.assertEqual((self.outputs / name).read_bytes(), b"existing report")
 
+    def test_extra_field_in_every_record_preserves_all_reports(self):
+        path = self.root / "data/aaoi_financials.csv"
+        path.write_text(
+            "year,revenue,gross_profit,net_income,operating_expenses\n"
+            "2024,2024,400,80,190,240\n"
+            "2025,2025,450,100,200,250\n"
+        )
+        for name in REPORTS:
+            (self.outputs / name).write_bytes(b"existing report")
+        with self.assertRaisesRegex(ValueError, "expected 5 fields, got 6"):
+            self.run_notebook({})
+        for name in REPORTS:
+            self.assertEqual((self.outputs / name).read_bytes(), b"existing report")
+
     def test_growth_sweep_uses_base_margin_without_changing_heatmap_range(self):
         env = self.run_notebook({'"margin": 0.30': '"margin": 0.32'})
         row = next(row for row in self.rows("growth_sensitivity.csv") if row["growth_rate"] == "0.100000")
